@@ -1,0 +1,78 @@
+{
+  "name": "xunyan",
+  "productName": "寻雁",
+  "version": "0.3.0",
+  "description": "寻雁本地信息整理工作台",
+  "author": "Xunyan",
+  "private": true,
+  "type": "module",
+  "main": "dist-main/main/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.main.json && tsc -p tsconfig.renderer.json && vite build",
+    "start": "electron .",
+    "test": "tsc -p tsconfig.main.json && node --test tests/*.test.mjs",
+    "dist": "npm run build && electron-builder --win dir --x64 -c.electronDist=./node_modules/electron/dist --publish never && powershell -NoProfile -File desktop/package-windows.ps1 -OutputDirectory ./outputs/v0.3.0"
+  },
+  "dependencies": {
+    "@milkdown/kit": "^7.15.5",
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@xmldom/xmldom": "^0.8.15",
+    "fflate": "^0.8.4",
+    "ipaddr.js": "^2.2.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "remark-gfm": "^4.0.1",
+    "remark-parse": "^11.0.0",
+    "unified": "^11.0.5",
+    "unpdf": "^3.1.0",
+    "zod": "^4.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "electron": "44.10.1",
+    "electron-builder": "^26.16.1",
+    "typescript": "~5.9.3",
+    "vite": "^7.3.1"
+  },
+  "build": {
+    "appId": "local.xunyan.desktop",
+    "copyright": "寻雁",
+    "artifactName": "Xunyan-Setup-${version}.${ext}",
+    "directories": {
+      "output": "outputs/v0.3.0"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-main/**/*",
+      "desktop/*.png",
+      "desktop/*.ico",
+      "desktop/read-material.ps1",
+      "desktop/export-office.ps1",
+      "desktop/render-export.py",
+      "desktop/transcribe-chat.py",
+      "desktop/preload.cjs",
+      "desktop/mcp-server.mjs",
+      "package.json"
+    ],
+    "asar": false,
+    "extraResources": [
+      {
+        "from": "organize-info",
+        "to": "organize-info"
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "desktop/xunyan.ico",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
+  }
+}
