@@ -16,6 +16,14 @@ $zip = Join-Path $scratch 'app.zip'
 $assembled = Join-Path $scratch 'assembled.exe'
 try {
     if (-not (Test-Path -LiteralPath (Join-Path $bundle 'resources/app/dist/index.html'))) { throw 'Build the unpacked Electron application first.' }
+    foreach ($licenseFile in @('LICENSE.electron.txt', 'LICENSES.chromium.html')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $bundle $licenseFile) -PathType Leaf)) { throw "Missing Electron distribution notice: $licenseFile" }
+    }
+    foreach ($licenseFile in @('LICENSE', 'THIRD_PARTY_NOTICES.md')) {
+        Copy-Item -LiteralPath (Join-Path $root $licenseFile) -Destination (Join-Path $bundle 'resources/app') -Force
+    }
+    & node.exe (Join-Path $PSScriptRoot 'collect-licenses.mjs') (Join-Path $bundle 'resources/app/THIRD_PARTY_LICENSES.txt')
+    if ($LASTEXITCODE -ne 0) { throw 'Could not collect third-party licenses.' }
     $app = Join-Path $bundle ($manifest.productName + '.exe')
     [IO.File]::Copy($app, $metadata)
     Push-Location -LiteralPath $scratch

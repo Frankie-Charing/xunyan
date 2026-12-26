@@ -4,6 +4,7 @@
   "version": "0.3.0",
   "description": "寻雁本地信息整理工作台",
   "author": "Xunyan",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "main": "dist-main/main/main.js",
@@ -54,6 +55,8 @@
       "desktop/transcribe-chat.py",
       "desktop/preload.cjs",
       "desktop/mcp-server.mjs",
+      "LICENSE",
+      "THIRD_PARTY_NOTICES.md",
       "package.json"
     ],
     "asar": false,
