@@ -644,8 +644,7 @@ function WorkspaceWindow() {
     </Modal>}
     {settings && <Modal title="设置与连接" busy={modalBusy} error={error} onClose={() => { setSettings(undefined); setError('') }}>
       <label>Codex 命令或绝对路径<input data-dialog-focus readOnly={modalBusy} value={settings.codexPath} onChange={event => setSettings({ ...settings, codexPath: event.target.value })} /></label>
-      <label className="switch"><input type="checkbox" disabled={modalBusy} checked={settings.external} onChange={event => setSettings({ ...settings, external: event.target.checked })} />允许外部 Codex 连接寻雁</label>
-      <p role="status">外部工具服务 · {externalRunning ? '已运行' : '未运行'}</p>
+      <p role="status">寻雁 MCP · {externalRunning ? '已运行' : '未运行'}</p>
       <label className="switch"><input type="checkbox" disabled={modalBusy} checked={settings.notifications} onChange={event => setSettings({ ...settings, notifications: event.target.checked })} />Windows 待办提醒</label>
       <Feedback text={modalBusy ? '正在处理…' : status} />
       <div className="modal-actions">

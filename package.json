@@ -1,7 +1,7 @@
 {
   "name": "xunyan",
   "productName": "寻雁",
-  "version": "0.3.0",
+  "version": "0.3.9",
   "description": "寻雁本地信息整理工作台",
   "author": "Xunyan",
   "license": "MIT",
@@ -12,7 +12,7 @@
     "build": "tsc -p tsconfig.main.json && tsc -p tsconfig.renderer.json && vite build",
     "start": "electron .",
     "test": "tsc -p tsconfig.main.json && node --test tests/*.test.mjs",
-    "dist": "npm run build && electron-builder --win dir --x64 -c.electronDist=./node_modules/electron/dist --publish never && powershell -NoProfile -File desktop/package-windows.ps1 -OutputDirectory ./outputs/v0.3.0"
+    "dist": "npm run build && electron-builder --win dir --x64 -c.electronDist=./node_modules/electron/dist --publish never && powershell -NoProfile -File desktop/package-windows.ps1 -OutputDirectory ./outputs/v0.3.9"
   },
   "dependencies": {
     "@milkdown/kit": "^7.15.5",
@@ -42,7 +42,7 @@
     "copyright": "寻雁",
     "artifactName": "Xunyan-Setup-${version}.${ext}",
     "directories": {
-      "output": "outputs/v0.3.0"
+      "output": "outputs/v0.3.9"
     },
     "files": [
       "dist/**/*",
@@ -50,6 +50,9 @@
       "desktop/*.png",
       "desktop/*.ico",
       "desktop/read-material.ps1",
+      "desktop/chat-wheel.ps1",
+      "desktop/chat-calendar.ps1",
+      "desktop/chat-weixin-search.ps1",
       "desktop/export-office.ps1",
       "desktop/render-export.py",
       "desktop/transcribe-chat.py",

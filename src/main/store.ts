@@ -28,7 +28,7 @@ function transaction<T>(db: DatabaseSync, work: () => T): T {
   }
 }
 
-const defaultSettings: Settings = { external: false, notifications: true, codexPath: 'codex' }
+const defaultSettings: Settings = { notifications: true, codexPath: 'codex' }
 type Row = Record<string, unknown>
 type TaskRow = { id: string; title: string; offset: number; checked: number; due: string | null; muted: number; before: string | null; sameDay: string | null }
 export type DraftChange = { id: string | null; title: string; body: string }
@@ -65,7 +65,8 @@ export class Store extends EventEmitter {
 
   settings(): Settings {
     const value = this.catalog.prepare('SELECT value FROM settings WHERE id=1').get()?.value as string | undefined
-    return { ...defaultSettings, ...(value ? JSON.parse(value) : {}) }
+    const saved = value ? JSON.parse(value) as Partial<Settings> : {}
+    return { notifications: saved.notifications ?? defaultSettings.notifications, codexPath: saved.codexPath ?? defaultSettings.codexPath }
   }
 
   setSettings(update: Partial<Settings>): Settings {
@@ -413,7 +414,7 @@ export class Store extends EventEmitter {
   finish(projectId: string, runId: string, state: RunState, detail: string) {
     const db = this.db(this.project(projectId))
     if (this.run(projectId, runId).privateChat) {
-      detail = state === 'failed' ? '聊天整理失败，可在本次会话内重试。'
+      detail = state === 'failed' ? '聊天整理失败，请查看该批的读取与整理状态。'
         : state === 'cancelling' ? '正在停止聊天整理。' : '临时聊天整理已结束。'
       if (state !== 'cancelling') this.chatRuns.delete(runId)
     }
@@ -494,6 +495,13 @@ export class Store extends EventEmitter {
     })
     this.chatRuns.delete(runId)
     this.changed(projectId, 'documents', 'todos', 'materials', 'run', 'activity')
+  }
+
+  chatRunReceipt(projectId: string, runId: string): { saved: boolean; updated: boolean; usage?: undefined } | undefined {
+    const row = this.db(this.project(projectId)).prepare("SELECT detail FROM runs WHERE id=? AND state='done' AND materialIds='[]'").get(runId)
+    if (!row) return
+    const updated = row.detail === '已更新指定成稿。'
+    return { saved: updated || row.detail === '已保存新聊天成稿。', updated }
   }
 
   saveChatDraft(projectId: string, runId: string, title: string, body: string, target?: Pick<Draft, 'id' | 'revision'>) {

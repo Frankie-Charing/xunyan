@@ -3,11 +3,30 @@ import { createInterface } from 'node:readline'
 import { EventEmitter } from 'node:events'
 import { join } from 'node:path'
 import { readFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import type { Mode } from '../shared/types.js'
 import { AppError } from './store.js'
 
 type Message = { id?: number | string; method?: string; result?: any; error?: { message: string }; params?: any }
 type Input = { type: 'text'; text: string } | { type: 'image'; url: string }
+
+function codexError(message: string, info?: unknown) {
+  const limited = info === 'usageLimitExceeded' || /\b(?:usage|rate) limit\b|\bquota exceeded\b|用量上限/i.test(message)
+  return new AppError(limited ? 'CODEX_LIMIT' : 'AGENT', message)
+}
+
+export type ChatQuota = { account?: string; allowed?: boolean; nextCheck?: number }
+
+export function chatQuotaSnapshot(value: any, executable: string, now = Date.now()): ChatQuota {
+  const account = typeof value?.accountId === 'string' && value.accountId.trim()
+  if (!account) return {}
+  const windows = [value.rateLimits?.primary, value.rateLimits?.secondary]
+  const resets = windows.flatMap(window => window?.usedPercent >= 100 && Number.isSafeInteger(window.resetsAt) &&
+    window.resetsAt * 1000 > now ? [window.resetsAt * 1000] : [])
+  return { account: createHash('sha256').update(JSON.stringify([executable, account])).digest('hex'),
+    allowed: typeof value.ordinaryUsageAllowed === 'boolean' ? value.ordinaryUsageAllowed : undefined,
+    nextCheck: resets.length ? Math.max(...resets) : undefined }
+}
 
 const modeRules: Record<Mode, string> = {
   library: 'knowledge-library.md', actions: 'action-list.md', share: 'shareable-draft.md',
@@ -78,7 +97,7 @@ export class Codex extends EventEmitter {
       const request = this.pending.get(Number(message.id))
       if (!request) return
       this.pending.delete(Number(message.id))
-      if (message.error) request.reject(new AppError('AGENT', message.error.message))
+      if (message.error) request.reject(codexError(message.error.message))
       else request.resolve(message.result)
     })
     this.startup = this.request('initialize', {
@@ -97,6 +116,11 @@ export class Codex extends EventEmitter {
     await this.connect()
     const result = await this.request('account/read', { refreshToken: false })
     return { connected: true, accountType: result.account?.type ?? null, requiresAuth: result.requiresOpenaiAuth && !result.account }
+  }
+
+  async chatQuota(): Promise<ChatQuota> {
+    await this.connect()
+    return chatQuotaSnapshot(await this.request('account/rateLimits/read', null, 8_000), this.executable)
   }
 
   async thread(bundledSkill: string, mode: Mode) {
@@ -166,7 +190,9 @@ export class Codex extends EventEmitter {
         if (method === 'item/started' && p.item?.type === 'commandExecution') onProgress('Codex 正在核对项目材料')
         if (method !== 'turn/completed') return
         if (signal.aborted || p.turn.status === 'interrupted') { finish(new AppError('CANCELLED', '整理已取消。')); return }
-        if (p.turn.status !== 'completed') { finish(new AppError('AGENT', p.turn.error?.message || 'Codex 未完成整理。')); return }
+        if (p.turn.status !== 'completed') {
+          finish(codexError(p.turn.error?.message || 'Codex 未完成整理。', p.turn.error?.codexErrorInfo)); return
+        }
         const textItem = [...(p.turn.items ?? [])].reverse().find(item => item.type === 'agentMessage')
         try { finish(undefined, JSON.parse(textItem?.text || finalText) as T) }
         catch { finish(new AppError('RESULT', 'Codex 未返回可读取的整理结果。')) }

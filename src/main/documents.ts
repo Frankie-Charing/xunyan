@@ -17,12 +17,12 @@ const imageTypes: Record<string, string> = {
 
 const runFile = promisify(execFile)
 const reader = fileURLToPath(new URL('../../desktop/read-material.ps1', import.meta.url))
-export type OcrLine = { text: string; x: number; y: number; width: number; height: number }
+export type OcrLine = { text: string; x: number; y: number; width: number; height: number; words?: OcrLine[] }
 
-export async function layoutOcr(file: string, scratch: string, signal: AbortSignal) {
+export async function layoutOcr(file: string, scratch: string, signal: AbortSignal, words = false) {
   const output = await mkdtemp(join(scratch, 'xunyan-ocr-'))
   try {
-    await runFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', reader, file, output, 'ocr-layout'],
+    await runFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', reader, file, output, words ? 'ocr-layout-words' : 'ocr-layout'],
       { windowsHide: true, timeout: 25_000, signal })
     return JSON.parse((await readFile(join(output, 'result.json'), 'utf8')).replace(/^\uFEFF/, '')) as OcrLine[]
   } finally { await rm(output, { recursive: true, force: true }) }

@@ -37,7 +37,7 @@ export interface Workspace {
 }
 export interface Target { projectId: string; docId: string; todoId?: string }
 export type Update = { projectId: string; areas: ('documents' | 'materials' | 'run' | 'activity' | 'todos')[] }
-export interface Settings { external: boolean; notifications: boolean; codexPath: string }
+export interface Settings { notifications: boolean; codexPath: string }
 export interface Reply<T> { ok: boolean; value?: T; error?: { code: string; message: string } }
 
 export const activeStates = new Set<RunState>(['planning', 'waiting', 'running', 'reviewing', 'cancelling'])

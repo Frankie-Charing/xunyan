@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, statSync } from 'node:fs'
 import { link, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { basename, dirname, extname, join } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Bridge } from './bridge.js'
 import { ChatImports } from './chat-import.js'
@@ -14,7 +14,8 @@ import { Jobs } from './jobs.js'
 import { startReminders } from './notify-runtime.js'
 import { publicUrl } from './public-links.js'
 import { AppError, Store } from './store.js'
-import type { Actor, Draft, Reply, Settings, Target, Update, Workspace } from '../shared/types.js'
+import type { ChatPreview } from '../shared/chat.js'
+import type { Actor, Draft, Reply, Target, Update, Workspace } from '../shared/types.js'
 
 const folder = dirname(fileURLToPath(import.meta.url))
 const root = join(folder, '..', '..')
@@ -36,6 +37,7 @@ let jobs: Jobs
 let bridge: Bridge
 let chats: ChatImports
 let stopReminders: (() => void) | undefined
+let chatWake: ReturnType<typeof setInterval> | undefined
 const pendingTargets = new Map<'main' | 'todos', Target>()
 const loadedWindows = new Set<number>()
 const dirty = new Map<number, { projectId: string; docId: string }>()
@@ -114,6 +116,7 @@ async function quit() {
     await jobs.cancelAll()
   }
   stopReminders?.()
+  clearInterval(chatWake)
   await chats?.close().catch(() => {})
   await bridge?.stop()
   codex?.close()
@@ -174,6 +177,13 @@ function usableName(text: string) {
   return /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(label) ? '_' + label : label
 }
 
+function localPath(path?: string) {
+  if (!path || !isAbsolute(path) || process.platform === 'win32' && !/^[A-Za-z]:[\\/]/.test(path)) {
+    throw new AppError('INPUT', '请提供本机绝对路径。')
+  }
+  return path
+}
+
 async function writeExport(workspace: Workspace, draft: Draft, format: 'md' | 'docx' | 'pdf', destination: string) {
   if (existsSync(destination)) throw new AppError('EXISTS', '该文件已存在，请另选文件名。')
   const temporary = await mkdtemp(join(dirname(destination), '.xunyan-export-'))
@@ -212,26 +222,45 @@ async function writeExport(workspace: Workspace, draft: Draft, format: 'md' | 'd
   }
 }
 
-async function exportDraft(projectId: string, docId: string, format: 'md' | 'docx' | 'pdf', choosePath: boolean) {
+async function exportDraft(projectId: string, docId: string, format: 'md' | 'docx' | 'pdf', choosePath: boolean, actor: Actor, path?: string) {
   const draft = store.draft(projectId, docId)
   const outputs = join(store.project(projectId).root, 'outputs')
-  mkdirSync(outputs, { recursive: true })
-  let destination = join(outputs, usableName(draft.title) + '.' + format)
-  if (choosePath || existsSync(destination)) {
+  const name = usableName(draft.title)
+  let destination = path ? localPath(path) : join(outputs, name + '.' + format)
+  if (!path && actor === '外部 Codex') {
+    for (let index = 2; existsSync(destination); index++) destination = join(outputs, `${name} (${index}).${format}`)
+  } else if (!path && (choosePath || existsSync(destination))) {
+    mkdirSync(outputs, { recursive: true })
     const result = await dialog.showSaveDialog({ title: '导出成稿', defaultPath: destination, filters: [{ name: format.toUpperCase(), extensions: [format] }] })
     if (result.canceled || !result.filePath) return null
     destination = result.filePath
   }
   if (extname(destination).toLowerCase() !== '.' + format) throw new AppError('INPUT', '文件扩展名与导出格式不符。')
+  mkdirSync(dirname(destination), { recursive: true })
   await writeExport(store.workspace(projectId), draft, format, destination)
   return destination
 }
 
+function externalPreview(preview: ChatPreview | null, offset = 0, limit = 0) {
+  if (!preview) return null
+  const { messages, ...summary } = preview
+  return { ...summary, total: messages.length, offset, messages: messages.slice(offset, offset + limit),
+    nextOffset: limit > 0 && offset + limit < messages.length ? offset + limit : null }
+}
+
+function idleChatProject(projectId: string) {
+  const run = store.workspace(projectId).run
+  if (run && ['waiting', 'planning', 'running', 'reviewing', 'cancelling'].includes(run.state)) {
+    throw new AppError('BUSY', '请先完成当前整理。')
+  }
+}
+
 const handlers: Handlers = {
   projects: () => store.projects(),
-  workspace: ({ projectId }, actor) => store.workspace(projectId, actor === '你'),
+  workspace: ({ projectId }) => store.workspace(projectId, true),
   createProject: (input, actor) => store.createProject(input.name, input.mode, actor),
   createProjectAt: async (input, actor) => {
+    if (input.directory || actor === '外部 Codex') return store.createProject(input.name, input.mode, actor, localPath(input.directory))
     const result = await dialog.showOpenDialog({ title: '选择项目所在目录', properties: ['openDirectory', 'createDirectory'] })
     return result.canceled ? null : store.createProject(input.name, input.mode, actor, result.filePaths[0])
   },
@@ -255,11 +284,13 @@ const handlers: Handlers = {
     const url = publicUrl(input.url)
     return store.addMaterial(input.projectId, actor, 'link', url.hostname, url.href, input.note)
   },
-  addFiles: async ({ projectId }, actor) => {
+  addFiles: async ({ projectId, paths }, actor) => {
+    if (paths) return addPaths(projectId, actor, paths.map(localPath))
+    if (actor === '外部 Codex') throw new AppError('INPUT', '请通过 paths 提供要添加的本机绝对文件路径。')
     const result = await dialog.showOpenDialog({ title: '添加项目材料', properties: ['openFile', 'multiSelections'] })
     return addPaths(projectId, actor, result.filePaths)
   },
-  addDropped: ({ projectId, paths }, actor) => addPaths(projectId, actor, paths),
+  addDropped: ({ projectId, paths }, actor) => addPaths(projectId, actor, actor === '外部 Codex' ? paths.map(localPath) : paths),
   addImage: ({ projectId, image }) => {
     const match = /^data:image\/(png|jpeg|webp);base64,([A-Za-z\d+/=]+)$/.exec(image)
     if (!match) throw new AppError('INPUT', '截图格式无效。')
@@ -284,43 +315,85 @@ const handlers: Handlers = {
     }
     return chats.begin(projectId, scope)
   },
-  chatPreview: ({ projectId }) => chats.preview(projectId),
+  chatPreview: ({ projectId, offset, limit }, actor) => {
+    const preview = chats.preview(projectId, actor === '外部 Codex')
+    return actor === '外部 Codex' ? externalPreview(preview, offset, limit) : preview
+  },
   chatClear: ({ projectId }) => chats.clear(projectId),
   chatFind: ({ projectId }) => chats.find(projectId),
-  chatRead: ({ projectId, fromCandidate }) => chats.read(projectId, fromCandidate),
-  chatAutoStart: ({ projectId, scope, fromCandidate, instructions, target }) => {
-    const workspace = store.workspace(projectId)
-    if (workspace.run && ['waiting', 'planning', 'running', 'reviewing', 'cancelling'].includes(workspace.run.state)) {
-      throw new AppError('BUSY', '请先完成当前整理。')
-    }
+  chatRead: async ({ projectId, fromCandidate }, actor) => {
+    const preview = await chats.read(projectId, fromCandidate)
+    return actor === '外部 Codex' ? externalPreview(preview) : preview
+  },
+  chatScan: ({ projectId, scope, fromCandidate }) => {
+    idleChatProject(projectId)
+    return chats.autoStart(projectId, scope, fromCandidate)
+  },
+  chatScanResume: ({ projectId }) => chats.resume(projectId, true),
+  chatAutoStart: ({ projectId, scope, fromCandidate, instructions, target, mode, media }, actor) => {
+    idleChatProject(projectId)
     const selected = target ? store.draft(projectId, target) : undefined
-    const owner = jobs
-    const description = `${scope.platform === 'qq' ? 'QQ' : '微信'} ${scope.start} 至 ${scope.end}`
-    return chats.autoStart(projectId, scope, fromCandidate, (batches, gaps, signal) =>
-      owner.organizeChat(projectId, instructions, selected, batches, gaps, description, signal))
+    const readOnly = mode === 'read' || mode === undefined && actor === '外部 Codex'
+    const organize = readOnly ? undefined : { instructions, actor, prompt: store.prompt(projectId),
+      target: selected ? { id: selected.id, revision: selected.revision } : undefined }
+    return chats.autoStart(projectId, scope, fromCandidate, organize, media ?? !!organize)
   },
   chatAutoStatus: ({ projectId }) => chats.autoStatus(projectId),
   chatAutoResume: ({ projectId }) => chats.resume(projectId),
+  chatPause: async ({ projectId }) => {
+    if (!await chats.pause(projectId)) throw new AppError('STALE', '本批已结束。')
+    return chats.autoStatus(projectId)
+  },
+  chatRetry: ({ projectId, date, messageId }) => chats.retry(projectId, date, messageId),
   chatImageRead: ({ projectId, messageId }) => chats.image(projectId, messageId),
-  chatPaste: ({ projectId, text }) => chats.paste(projectId, text),
-  chatImport: async ({ projectId }) => {
+  chatPaste: async ({ projectId, text }, actor) => {
+    const preview = await chats.saveEdit(projectId, chats.paste(projectId, text))
+    return actor === '外部 Codex' ? externalPreview(preview) : preview
+  },
+  chatImport: async ({ projectId, path }, actor) => {
+    if (path || actor === '外部 Codex') {
+      const preview = await chats.importTextFile(projectId, localPath(path))
+      return actor === '外部 Codex' ? externalPreview(preview) : preview
+    }
     const picked = await dialog.showOpenDialog({ title: '导入聊天文本', properties: ['openFile'], filters: [{ name: '聊天文本', extensions: ['txt', 'log', 'md'] }] })
     return picked.canceled ? null : chats.importTextFile(projectId, picked.filePaths[0])
   },
-  chatEdit: ({ projectId, messageId, ...change }) => chats.edit(projectId, change, messageId),
-  chatAttach: async ({ projectId, messageId }) => {
+  chatEdit: async ({ projectId, messageId, ...change }, actor) => {
+    const preview = await chats.saveEdit(projectId, chats.edit(projectId, change, messageId))
+    return actor === '外部 Codex' ? externalPreview(preview) : preview
+  },
+  chatAttach: async ({ projectId, messageId, path }, actor) => {
+    if (path || actor === '外部 Codex') {
+      const preview = await chats.attach(projectId, messageId, localPath(path))
+      return actor === '外部 Codex' ? externalPreview(preview) : preview
+    }
     const picked = await dialog.showOpenDialog({ title: '补充这一条消息的文件', properties: ['openFile'] })
     return picked.canceled ? null : chats.attach(projectId, messageId, picked.filePaths[0])
   },
-  chatImage: ({ projectId, messageId, image }) => chats.pasteImage(projectId, messageId, image),
+  chatImage: async ({ projectId, messageId, image }, actor) => {
+    const preview = await chats.pasteImage(projectId, messageId, image)
+    return actor === '外部 Codex' ? externalPreview(preview) : preview
+  },
   chatVoiceStatus: () => chats.media.status(),
+  chatVoiceConvert: async ({ projectId, messageId }, actor) => {
+    const preview = await chats.voiceConvert(projectId, messageId)
+    return actor === '外部 Codex' ? externalPreview(preview) : preview
+  },
   chatVoiceEnable: () => chats.media.enable(),
   chatCaptureStart: ({ projectId, messageId }) => chats.captureStart(projectId, messageId),
   chatCaptureEnd: ({ projectId, use }) => chats.captureEnd(projectId, use),
-  chatCheck: ({ projectId, ids }) => chats.check(projectId, ids),
-  chatSubmit: ({ projectId, token, allowPartial, instructions, target }) => {
-    const batch = chats.take(projectId, token, allowPartial)
-    return jobs.submitChat(projectId, instructions, target, batch)
+  chatCheck: async ({ projectId, ids }, actor) => {
+    const check = await chats.check(projectId, ids)
+    return actor === '外部 Codex' ? { token: check.token, usable: check.usable, images: check.images, issues: check.issues, gaps: check.gaps } : check
+  },
+  chatSubmit: async ({ projectId, token, allowPartial, acceptedGaps, instructions, target }, actor) => {
+    idleChatProject(projectId)
+    const batch = chats.take(projectId, token, allowPartial, acceptedGaps)
+    const selected = target ? store.draft(projectId, target) : undefined
+    const retained = await chats.submitRetained(projectId, { instructions, actor, prompt: store.prompt(projectId),
+      target: selected && { id: selected.id, revision: selected.revision } }, batch)
+    if (retained) return retained
+    return jobs.submitChat(projectId, instructions, target, batch, actor)
   },
   chatResetReview: ({ projectId, runId }) => {
     const run = store.run(projectId, runId)
@@ -329,6 +402,7 @@ const handlers: Handlers = {
   },
   confirm: ({ projectId, runId }) => jobs.confirm(projectId, runId),
   cancel: async ({ projectId, runId }) => {
+    if (await chats.pause(projectId, runId)) return
     await jobs.cancel(projectId, runId)
     if (store.run(projectId, runId).privateChat) await chats.clear(projectId)
   },
@@ -337,42 +411,48 @@ const handlers: Handlers = {
     jobs.completeReview(projectId, runId, accept)
     if (store.run(projectId, runId).privateChat) await chats.clear(projectId)
   },
-  export: ({ projectId, docId, format, choosePath }) => exportDraft(projectId, docId, format, choosePath),
-  exportProject: async ({ projectId, format }) => {
+  export: ({ projectId, docId, format, choosePath, path }, actor) => exportDraft(projectId, docId, format, choosePath, actor, path),
+  exportProject: async ({ projectId, format, directory }, actor) => {
     const workspace = store.workspace(projectId)
-    const picked = await dialog.showOpenDialog({ title: '选择整项目导出目录', properties: ['openDirectory', 'createDirectory'] })
-    if (picked.canceled) return null
+    let destination: string
+    if (directory) destination = localPath(directory)
+    else if (actor === '外部 Codex') destination = join(workspace.project.root, 'outputs')
+    else {
+      const picked = await dialog.showOpenDialog({ title: '选择整项目导出目录', properties: ['openDirectory', 'createDirectory'] })
+      if (picked.canceled || !picked.filePaths[0]) return null
+      destination = picked.filePaths[0]
+    }
+    mkdirSync(destination, { recursive: true })
     const results: { title: string; destination?: string; error?: string }[] = []
     for (const draft of workspace.documents) {
       const label = usableName(draft.title)
-      let name = join(picked.filePaths[0], label + '.' + format)
-      for (let index = 2; existsSync(name); index++) name = join(picked.filePaths[0], `${label} (${index}).${format}`)
+      let name = join(destination, label + '.' + format)
+      for (let index = 2; existsSync(name); index++) name = join(destination, `${label} (${index}).${format}`)
       try { await writeExport(workspace, draft, format, name); results.push({ title: draft.title, destination: name }) }
       catch (error) { results.push({ title: draft.title, error: (error as Error).message }) }
     }
     return results
   },
+  showMain: () => showMain(),
   showTarget: target => showMain(target),
   showTodos: () => showTodos(),
   settings: () => store.settings(),
   setSettings: async patch => {
     const previous = store.settings()
     if (patch.codexPath && previous.codexPath !== patch.codexPath) {
-      if (jobs.busy) throw new AppError('BUSY', '请等正在进行的整理结束后再切换 Codex。')
+      if (jobs.busy || chats.busy) throw new AppError('BUSY', '请等正在进行的整理结束后再切换 Codex。')
       codex.close()
       codex = new Codex(patch.codexPath)
       jobs = new Jobs(store, () => new Codex(store.settings().codexPath), skill, isDirty)
     }
-    if (patch.external === true) await bridge.start()
-    if (patch.external === false) await bridge.stop()
-    const next = store.setSettings(patch as Partial<Settings>)
+    const next = store.setSettings(patch)
     broadcast({ projectId: '', areas: ['todos'] })
     return next
   },
   agentStatus: () => codex.status(),
   connectionStatus: () => bridge.running,
   registerMcp: async () => {
-    if (!store.settings().external) throw new AppError('INPUT', '请先启用外部 Codex 连接。')
+    if (!bridge.running) await bridge.start()
     const codexPath = store.settings().codexPath
     const file = join(root, 'desktop', 'mcp-server.mjs')
     const current = await executable(codexPath, ['mcp', 'get', 'xunyan', '--json'])
@@ -383,6 +463,11 @@ const handlers: Handlers = {
     const result = await executable(codexPath, ['mcp', 'add', 'xunyan', '--', 'node', file, bridge.discovery])
     if (result.code !== 0) throw new AppError('AGENT', 'Codex 未能登记 MCP，请检查现有配置和权限。')
     return '已登记。请在新的 Codex 会话核对工具发现。'
+  },
+  quit: () => {
+    if (jobs.busy || chats.busy || dirty.size) throw new AppError('BUSY', '请先完成正在进行的任务和未保存编辑。')
+    setImmediate(() => { void quit() })
+    return { quitting: true }
   },
   editing: ({ projectId, docId, active }, _actor, windowId) => {
     if (active) dirty.set(windowId, { projectId, docId })
@@ -406,16 +491,38 @@ async function invoke(raw: string, args: unknown, actor: Actor, windowId = 0): P
 
 if (!app.requestSingleInstanceLock()) { quitApproved = true; app.quit() }
 else {
-  app.on('second-instance', () => showMain())
+  app.on('second-instance', (_event, args) => { if (!args.includes('--mcp-background')) showMain() })
   app.on('before-quit', event => {
     if (!quitApproved) { event.preventDefault(); void quit() }
     else for (const tray of trays) tray.destroy()
   })
   app.whenReady().then(async () => {
     Menu.setApplicationMenu(null)
-    chats = new ChatImports(home, root)
-    await chats.initialize()
     store = new Store(home)
+    codex = new Codex(store.settings().codexPath)
+    jobs = new Jobs(store, () => new Codex(store.settings().codexPath), skill, isDirty)
+    chats = new ChatImports(home, root, {
+      exists: projectId => store.projects().some(project => project.id === projectId),
+      receipt: (projectId, runId) => store.chatRunReceipt(projectId, runId),
+      quota: async () => {
+        const probe = new Codex(store.settings().codexPath)
+        try { return await probe.chatQuota() } finally { probe.close() }
+      },
+      organize: (projectId, scope, options, journal, save, batches, gaps, signal) => {
+        let target: Draft | undefined
+        if (options.target) {
+          try {
+            const current = store.draft(projectId, options.target.id)
+            if (current.revision === options.target.revision && !isDirty(projectId, [current.id])) target = current
+          } catch (error) { if (!(error instanceof AppError) || error.code !== 'NOT_FOUND') throw error }
+          if (!target) gaps.push('指定成稿已变化，本批另存为新稿。')
+        }
+        const source = `${scope.platform === 'qq' ? 'QQ' : '微信'} ${scope.start} 至 ${scope.end}`
+        return jobs.organizeChat(projectId, options.instructions, target, batches, gaps, source, signal, options.actor,
+          { journal, save, prompt: options.prompt })
+      },
+    })
+    await chats.initialize()
     store.on('changed', (change: Update) => {
       broadcast(change)
       if (!change.areas.includes('run')) return
@@ -424,11 +531,8 @@ else {
         void chats.clear(change.projectId).catch(() => {})
       }
     })
-    codex = new Codex(store.settings().codexPath)
-    jobs = new Jobs(store, () => new Codex(store.settings().codexPath), skill, isDirty)
     bridge = new Bridge(home, (command, args) => invoke(command, args, '外部 Codex'))
-    if (store.settings().external) await bridge.start().catch(error => console.error(error.message))
-    else await bridge.stop()
+    await bridge.start().catch(error => console.error(error.message))
     ipcMain.handle('xunyan:call', (event, command: string, args: unknown) => {
       if (event.senderFrame !== event.sender.mainFrame || ![mainWindow?.webContents.id, todoWindow?.webContents.id].includes(event.sender.id)) {
         return { ok: false, error: { code: 'FORBIDDEN', message: '窗口未授权。' } }
@@ -437,7 +541,10 @@ else {
     })
     setupTrays()
     stopReminders = startReminders(store, target => showTodos(target), Notification, powerMonitor)
-    showMain()
+    if (!process.argv.includes('--mcp-background')) showMain()
+    const wakeChats = () => { void chats.wake().catch(error => console.error(error instanceof AppError ? error.code : 'Chat resume failed')) }
+    chatWake = setInterval(wakeChats, 30_000)
+    wakeChats()
   }).catch(error => {
     dialog.showErrorBox('寻雁未能启动', error.message)
     quitApproved = true

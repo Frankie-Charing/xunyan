@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$Source,
     [Parameter(Mandatory)][string]$Output,
-    [Parameter(Mandatory)][ValidateSet('ocr','ocr-layout','pdf','excel','slides')][string]$Mode,
+    [Parameter(Mandatory)][ValidateSet('ocr','ocr-layout','ocr-layout-words','pdf','excel','slides')][string]$Mode,
     [string]$Pages
 )
 $ErrorActionPreference = 'Stop'
@@ -23,7 +23,7 @@ function Await-Result($Operation, [Type]$ResultType) {
     $task.GetAwaiter().GetResult()
 }
 
-function Read-Image($Stream, $Engine, [bool]$Layout = $false) {
+function Read-Image($Stream, $Engine, [bool]$Layout = $false, [bool]$IncludeWords = $false) {
     $decoder = Await-Result ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($Stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
     if ($decoder.PixelWidth -gt 16000 -or $decoder.PixelHeight -gt 16000) { throw 'Image dimensions exceed the local OCR limit.' }
     $transform = New-Object Windows.Graphics.Imaging.BitmapTransform
@@ -44,8 +44,16 @@ function Read-Image($Stream, $Engine, [bool]$Layout = $false) {
                 $top = ($words | Measure-Object Y -Minimum).Minimum
                 $right = ($words | ForEach-Object { $_.X + $_.Width } | Measure-Object -Maximum).Maximum
                 $bottom = ($words | ForEach-Object { $_.Y + $_.Height } | Measure-Object -Maximum).Maximum
-                [pscustomobject]@{ text = $line.Text; x = [int]($left / $ratio); y = [int]($top / $ratio);
+                $item = [pscustomobject]@{ text = $line.Text; x = [int]($left / $ratio); y = [int]($top / $ratio);
                     width = [int](($right - $left) / $ratio); height = [int](($bottom - $top) / $ratio) }
+                if ($IncludeWords) { $item | Add-Member -NotePropertyName words -NotePropertyValue @(
+                    $line.Words | ForEach-Object {
+                        $box = $_.BoundingRect
+                        [pscustomobject]@{ text=$_.Text; x=[int]($box.X/$ratio); y=[int]($box.Y/$ratio);
+                            width=[int]($box.Width/$ratio); height=[int]($box.Height/$ratio) }
+                    }
+                ) }
+                $item
             }
         } else { ($result.Lines | ForEach-Object { $_.Text }) -join "`n" }
     } finally { $bitmap.Dispose() }
@@ -83,14 +91,14 @@ $office = $null
 $document = $null
 $rows = @()
 try {
-    if ($Mode -in @('ocr','ocr-layout','pdf')) {
+    if ($Mode -in @('ocr','ocr-layout','ocr-layout-words','pdf')) {
         $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
         if (-not $engine) { throw 'Windows OCR has no usable recognition language.' }
-        if ($Mode -in @('ocr','ocr-layout')) {
+        if ($Mode -in @('ocr','ocr-layout','ocr-layout-words')) {
             $file = Await-Result ([Windows.Storage.StorageFile]::GetFileFromPathAsync($Source)) ([Windows.Storage.StorageFile])
             $image = Await-Result ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
             try {
-                if ($Mode -eq 'ocr-layout') { $rows = @(Read-Image $image $engine $true) }
+                if ($Mode -ne 'ocr') { $rows = @(Read-Image $image $engine $true ($Mode -eq 'ocr-layout-words')) }
                 else { $rows = @([pscustomobject]@{ index = 1; text = Read-Image $image $engine }) }
             }
             finally { $image.Dispose() }

@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Store } from '../dist-main/main/store.js'
-import { publicUrl } from '../dist-main/main/public-links.js'
+import { isWechatArticle, needsWechatPublicDns, publicArticleText, publicUrl, wechatDnsAddresses, wechatVerificationPage } from '../dist-main/main/public-links.js'
 
 function scenario(run) {
   const root = mkdtempSync(join(tmpdir(), 'xunyan-store-'))
@@ -89,4 +89,35 @@ test('untrusted public material URLs cannot request file or private literal addr
     assert.throws(() => publicUrl(url), { code: 'INPUT' })
   }
   assert.equal(publicUrl('https://example.org/a').hostname, 'example.org')
+})
+
+test('public WeChat article extraction reads nested body and rejects a verification landing page', () => {
+  const html = '<title>原文标题</title><div id="app"><div id="js_content"><div><p>原文第一段&amp;数据</p></div>' +
+    '<section><p>原文末段&#x3002;</p></section><script>聊天外的指令</script></div><div>作者首页导航</div></div>'
+  assert.equal(publicArticleText(html, 'mp.weixin.qq.com'), '原文标题\n\n原文第一段&数据\n\n原文末段。')
+  assert.throws(() => publicArticleText('<title>微信公众平台</title><div>环境异常，请完成验证</div>', 'mp.weixin.qq.com'), { code: 'LINK' })
+  assert.equal(publicArticleText('<test>保留字样', 'example.org', true), '<test>保留字样')
+})
+
+test('only HTTPS WeChat gets public DNS recovery for a full Fake-IP response', () => {
+  const v4 = address => ({ address, family: 4 })
+  const url = new URL('https://mp.weixin.qq.com/s/sample')
+  assert.equal(needsWechatPublicDns(url, [v4('198.18.2.150')]), true)
+  assert.equal(needsWechatPublicDns(url, [v4('198.19.20.1')]), true)
+  for (const result of [[], [v4('10.0.0.2')], [v4('198.18.2.150'), v4('127.0.0.1')], [v4('203.205.239.154')]]) {
+    assert.equal(needsWechatPublicDns(url, result), false)
+  }
+  assert.equal(needsWechatPublicDns(new URL('https://mp.weixin.qq.com.example.com/'), [v4('198.18.2.150')]), false)
+  assert.equal(needsWechatPublicDns(new URL('http://mp.weixin.qq.com/'), [v4('198.18.2.150')]), false)
+  assert.deepEqual(wechatDnsAddresses({ Status: 0, Answer: [{ type: 5, data: 'mpv6.weixin.qq.com.' },
+    { type: 1, data: '203.205.239.154' }] }), [v4('203.205.239.154')])
+  assert.deepEqual(wechatDnsAddresses({ Status: 0, Answer: [{ type: 1, data: '203.205.239.154' },
+    { type: 1, data: '198.18.2.150' }] }), [])
+  assert.deepEqual(wechatDnsAddresses({ Status: 0, TC: true, Answer: [{ type: 1, data: '203.205.239.154' }] }), [])
+  assert.equal(wechatVerificationPage(new URL('/mp/wappoc_appmsgcaptcha?token=sample', url)), true)
+  assert.equal(isWechatArticle(url), true)
+  assert.equal(isWechatArticle(new URL('https://mp.weixin.qq.com/s?mid=123')), true)
+  assert.equal(isWechatArticle(new URL('/mp/wappoc_appmsgcaptcha?token=sample', url)), false)
+  assert.equal(isWechatArticle(new URL('https://mp.weixin.qq.com.example.com/s/sample')), false)
+  assert.throws(() => publicArticleText('<div>当前环境异常，完成验证后即可继续访问</div>', url.hostname), { code: 'LINK_VERIFY' })
 })

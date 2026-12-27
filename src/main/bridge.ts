@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { writeFile, rm } from 'node:fs/promises'
+import { rename, writeFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { externalCommands, schemas, type Command } from './commands.js'
 import type { Reply } from '../shared/types.js'
@@ -34,7 +34,7 @@ export class Bridge {
         const chunks: Buffer[] = []
         for await (const chunk of request) {
           bytes += chunk.length
-          if (bytes > 2_000_000) { reply(413, { error: '请求过大。' }); return }
+          if (bytes > 9_000_000) { reply(413, { error: '请求过大。' }); return }
           chunks.push(chunk)
         }
         const { command, args } = JSON.parse(Buffer.concat(chunks).toString('utf8'))
@@ -42,9 +42,12 @@ export class Bridge {
           reply(200, Object.entries(externalCommands).map(([name, description]) => ({
             name, description, inputSchema: toSchema(name as Command),
             annotations: {
-              readOnlyHint: ['projects', 'workspace', 'readDraft', 'todos'].includes(name),
-              destructiveHint: false,
-              openWorldHint: name === 'submit',
+              readOnlyHint: ['projects', 'workspace', 'readDraft', 'todos', 'review', 'settings', 'connectionStatus',
+                'draftImage', 'chatPreview', 'chatAutoStatus', 'chatImageRead', 'chatVoiceStatus'].includes(name),
+              destructiveHint: ['cancel', 'chatClear', 'chatResetReview', 'completeReview', 'editMaterial', 'projectPrompt',
+                'updateDraft', 'removeMaterial', 'setSettings', 'quit'].includes(name),
+              openWorldHint: ['materialPreview', 'checkBatch', 'submit', 'submitChecked', 'confirm', 'agentStatus', 'chatVoiceEnable',
+                'chatAutoStart', 'chatAutoResume', 'chatRetry', 'chatVoiceConvert', 'chatSubmit'].includes(name),
             },
           })))
         } else if (typeof command === 'string' && Object.hasOwn(externalCommands, command)) {
@@ -59,7 +62,11 @@ export class Bridge {
         server.listen(0, '127.0.0.1', resolve)
       })
       const address = server.address() as { port: number }
-      await writeFile(this.discovery, JSON.stringify({ port: address.port, token: this.secret }), { mode: 0o600 })
+      const pending = this.discovery + '.' + randomBytes(8).toString('hex') + '.tmp'
+      try {
+        await writeFile(pending, JSON.stringify({ port: address.port, token: this.secret }), { mode: 0o600, flag: 'wx' })
+        await rename(pending, this.discovery)
+      } finally { await rm(pending, { force: true }).catch(() => {}) }
     } catch (error) {
       this.server = undefined
       server.close()

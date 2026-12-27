@@ -248,6 +248,14 @@ textarea { resize: vertical; }
 .milkdown-root .editor p { margin: 0 0 .8em; }
 .milkdown-root .editor li p { margin-bottom: .32em; }
 .milkdown-root .editor a { color: var(--moss); text-underline-offset: 3px; }
+.milkdown-root .editor a[href="#xunyan-source"] { color: inherit; text-decoration: underline dotted var(--field-line); cursor: help; }
+.milkdown-root .editor a[href="#xunyan-source"]:is(:hover, :focus-visible) { text-decoration-color: var(--moss); }
+.milkdown-root .editor a[href="#xunyan-source"]:focus-visible { position: relative; }
+.milkdown-root .editor a[href="#xunyan-source"]:focus-visible::after {
+  content: attr(title); position: absolute; left: 0; top: 100%; z-index: 3;
+  width: max-content; max-width: min(32rem, 70vw); padding: .25rem .45rem;
+  color: var(--nav-ink); background: var(--nav); border-radius: var(--radius); font-size: .78rem; pointer-events: none;
+}
 .milkdown-root .editor img { max-width: 100%; height: auto; }
 .milkdown-root .editor blockquote { margin: 1em 0; padding: .4em .9em; border-left: 2px solid var(--field-line); color: var(--muted); }
 .milkdown-root .editor :is(code, pre) { font-family: var(--mono); font-size: .9em; background: var(--rail); }
@@ -448,6 +456,10 @@ textarea { resize: vertical; }
 .material-detail:hover strong { text-decoration: underline; }
 .workflow-issues { max-height: 17rem; overflow: auto; padding-left: 1.2rem; overflow-wrap: anywhere; }
 .workflow-issues li + li { margin-top: .45rem; }
+.chat-primary-error { font-weight: 600; color: var(--urgent); overflow-wrap: anywhere; }
+.chat-day-coverage { list-style: none; padding: 0; max-height: 12rem; overflow: auto; }
+.chat-day-coverage li { display: flex; flex-wrap: wrap; gap: .25rem 1rem; padding: .28rem 0; border-bottom: 1px solid var(--line); }
+.chat-day-coverage [data-incomplete="true"] { font-weight: 600; }
 .material-visuals { display: grid; grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); max-height: 18rem; overflow: auto; gap: .5rem; }
 .material-visuals figure { margin: 0; padding: .45rem; border: 1px solid #d8d6cd; border-radius: .35rem; }
 .material-visuals img { display: block; width: 100%; max-height: 14rem; object-fit: contain; }
@@ -458,6 +470,8 @@ textarea { resize: vertical; }
 .review-diff pre { max-height: 16rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .todo-filter input { flex: 1; min-width: 0; }
 .chat-scope { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: .65rem; }
+.chat-date-field { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .35rem; }
+.chat-date-field input[aria-hidden] { position: absolute; inset-inline-end: 0; bottom: 0; width: 1px; height: 1px; padding: 0; opacity: 0; pointer-events: none; }
 .chat-actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; margin-block: .4rem; }
 .chat-messages { max-height: 18rem; overflow: auto; display: grid; gap: .5rem; }
 .chat-entry { border: 1px solid #d8d6cd; border-radius: .5rem; padding: .6rem .75rem; overflow-wrap: anywhere; }

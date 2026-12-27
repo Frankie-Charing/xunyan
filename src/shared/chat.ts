@@ -1,13 +1,26 @@
 export type ChatPlatform = 'qq' | 'wechat'
 export type ChatKind = 'group' | 'private'
 export type MessageKind = 'text' | 'voice' | 'image' | 'file' | 'share'
-export type ChatCoverage = { at: string; state: 'verified' | 'empty' | 'partial' | 'unknown'; count: number }
+export const chatSourceTarget = '#xunyan-source'
+export type ChatCoverage = {
+  at: string; state: 'verified' | 'empty' | 'partial' | 'observed' | 'failed' | 'unknown'; count: number
+  evidence?: 'calendar' | 'client-empty' | 'client-count' | 'client-ends' | 'sequence' | 'conflict'
+}
+export type ChatGap = { id: string; at?: string; messageId?: string; label: string; reason: string }
 export interface ChatProgress {
-  phase: 'reading' | 'paused' | 'organizing' | 'done' | 'failed'
+  phase: 'reading' | 'paused' | 'incomplete' | 'organizing' | 'limited' | 'done' | 'failed'
   count: number; media: number; pages: number; issues: string[]; coverage: ChatCoverage[]
+  usable?: number
+  links?: { found: number; read: number }
   first?: string; last?: string
+  error?: { code: string; message: string }
   usage?: { inputTokens: number; outputTokens: number }
   pictures?: { id: string; label: string; quality: 'original' | 'thumbnail' }[]
+  gaps?: ChatGap[]
+  expiresAt?: number
+  extracted?: number
+  nextQuotaCheck?: number
+  mediaEnabled?: boolean
 }
 
 export interface ChatScope { platform: ChatPlatform; chat: string; kind: ChatKind; start: string; end: string }
@@ -27,5 +40,6 @@ export interface ChatPreview {
 }
 export interface ChatCheck {
   token: string; usable: number; images: number; issues: string[];
+  gaps?: ChatGap[]
   entries: { id: string; at: string; sender: string; kind: MessageKind; text: string; url?: string; image?: string }[]
 }

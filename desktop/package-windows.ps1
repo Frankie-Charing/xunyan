@@ -12,6 +12,7 @@ $scratch = Join-Path $root ('work/package-' + [Guid]::NewGuid().ToString('N').Su
 New-Item -ItemType Directory -Path $scratch | Out-Null
 $stub = Join-Path $scratch 'setup.exe'
 $metadata = Join-Path $scratch 'metadata.exe'
+$brandIcon = Join-Path $scratch 'xunyan.ico'
 $zip = Join-Path $scratch 'app.zip'
 $assembled = Join-Path $scratch 'assembled.exe'
 try {
@@ -26,9 +27,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not collect third-party licenses.' }
     $app = Join-Path $bundle ($manifest.productName + '.exe')
     [IO.File]::Copy($app, $metadata)
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'xunyan.ico') -Destination $brandIcon
     Push-Location -LiteralPath $scratch
     try {
-        & $rcedit 'metadata.exe' --set-version-string FileDescription $manifest.productName --set-version-string ProductName $manifest.productName
+        & $rcedit 'metadata.exe' --set-icon 'xunyan.ico' --set-file-version $manifest.version --set-product-version $manifest.version `
+            --set-version-string FileDescription $manifest.productName --set-version-string ProductName $manifest.productName
         if ($LASTEXITCODE -ne 0) { throw 'Could not set the Windows application name.' }
     } finally { Pop-Location }
     [IO.File]::Copy($metadata, $app, $true)
@@ -53,7 +56,7 @@ try {
     [IO.File]::Copy($assembled, $destination, $false)
     Write-Output $destination
 } finally {
-    foreach ($path in @($stub, $metadata, $zip, $assembled)) {
+    foreach ($path in @($stub, $metadata, $brandIcon, $zip, $assembled)) {
         if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path }
     }
     Remove-Item -LiteralPath $scratch
