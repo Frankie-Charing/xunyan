@@ -6,11 +6,11 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout } from 'node:timers/promises'
 import { ChatDesktop, weixinAdjacentOverlap, weixinCalendarGrid, weixinCalendarMonth, weixinGroupResult, weixinHistoryEntry, weixinHistoryHeader, weixinHistoryTitle } from '../dist-main/main/chat-desktop.js'
-import { unreadWeixinBody, weixinMainHeader } from '../dist-main/main/chat-transcript.js'
+import { unreadWeixinBody, weixinLocateLink, weixinMainHeader } from '../dist-main/main/chat-transcript.js'
 import { ChatImports } from '../dist-main/main/chat-import.js'
 import { chronologicalDays, coverageFor, mergeChatPage } from '../dist-main/main/chat-pages.js'
 import { Jobs, checkedChatFacts } from '../dist-main/main/jobs.js'
-import { chatDraftText, markChatSources } from '../dist-main/main/chat-draft.js'
+import { chatDraftBody, chatDraftText, markChatSources } from '../dist-main/main/chat-draft.js'
 import { AppError, Store } from '../dist-main/main/store.js'
 
 const scope = { platform: 'qq', kind: 'group', chat: '虚构测试群', start: '2026-12-24', end: '2026-12-26' }
@@ -705,6 +705,57 @@ test('native voice reads only the matched message and refuses duplicate media ro
   await assert.rejects(desktop.supplement(scope, row), /唯一定位/)
 })
 
+test('WeChat group voice locates its history row and uses the highlighted incoming voice among identical durations', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'xunyan-group-voice-'))
+  const desktop = new ChatDesktop(folder, new AbortController().signal)
+  const wanted = { ...scope, platform: 'wechat' }
+  const history = { id: 'w-1', pid: 7, process_instance: 'a', title: `"${wanted.chat}"的聊天记录`, app_name: 'Weixin' }
+  const main = { ...history, id: 'w-2', title: '微信' }
+  const line = (text, x, y, width = 140) => ({ text, x, y, width, height: 17 })
+  const voice = (x, y, duration, highlighted = false) => ({ x, y, width: 218, height: 54, duration, highlighted,
+    outgoing: false, screenX: x + 109, screenY: y + 27, frameX: 0, frameY: 0 })
+  const row = { ...item('group', '2026-12-25T11:04:00', '[语音 25秒]'), kind: 'voice', duration: 25 }
+  const events = []
+  let highlight = true
+  desktop.active = history
+  desktop.windows = async () => [history, main]
+  desktop.readVisualWindow = async win => win.id === history.id ? { width: 844, height: 900, rows: [
+    line(row.sender, 99, 241), line('2026年12月25日 11:04', 623, 243),
+    line(row.sender, 99, 365), line('2026年12月25日 11:04', 623, 366),
+  ] } : { width: 1024, height: 780, rows: [line(wanted.chat, 350, 50)] }
+  desktop.withVoiceBubbles = async (_win, _image, isHistory, readResult, consume) => consume(isHistory ?
+    [voice(100, 271, 35), voice(100, 395, 25)] :
+    [voice(376, 285, 25), { ...voice(376, 428, 25, highlight && !readResult), result: readResult ? 'transcript.png' : undefined }])
+  desktop.locateWeixinVoice = async (win, source, spot) => {
+    assert.equal(win.id, history.id)
+    assert.equal(source.y, 395)
+    assert.equal(spot.top, 383)
+    events.push('定位到聊天位置')
+  }
+  desktop.clickVoiceMenu = async (win, source, names) => {
+    assert.equal(win.id, main.id)
+    assert.equal(source.y, 428)
+    assert.ok(names.test('语音转文字'))
+    events.push('语音转文字')
+    return '语音转文字'
+  }
+  desktop.readWeixinVoiceResult = async file => {
+    assert.equal(file, 'transcript.png')
+    return '虚构群聊转写'
+  }
+  try {
+    assert.deepEqual(await desktop.supplement(wanted, row), { text: '虚构群聊转写', label: '微信转写' })
+    assert.deepEqual(events, ['定位到聊天位置', '语音转文字'])
+    highlight = false
+    desktop.active = undefined
+    await assert.rejects(desktop.supplement(wanted, row), /无法唯一核实刚定位/)
+    assert.equal(events.filter(event => event === '语音转文字').length, 1)
+    const locate = line('定 位 到 聊 天 位 置', 20, 34)
+    assert.equal(weixinLocateLink([locate], 400, 150), locate)
+    assert.equal(weixinLocateLink([locate, { ...locate, y: 81 }], 400, 150), undefined)
+  } finally { await rm(folder, { recursive: true, force: true }) }
+})
+
 test('native attachment saves only through a matching window into its classified batch directory', async () => {
   const root = await mkdtemp(join(tmpdir(), 'xunyan-media-save-'))
   const desktop = new ChatDesktop(root, new AbortController().signal)
@@ -878,7 +929,7 @@ test('automatic writing sees compact evidence without original media and preserv
     assert.deepEqual(result, { saved: true, updated: false, usage: { inputTokens: 240, outputTokens: 40 } })
     assert.equal(store.draft(project.id, original.id).body, '用户新编辑')
     const created = store.workspace(project.id).documents.find(doc => doc.id !== original.id)
-    assert.match(created.body, /26 日缺页/)
+    assert.doesNotMatch(created.body, /26 日缺页|读取缺口/)
     assert.doesNotMatch(created.body, /原始消息标记/)
     assert.match(created.body, /\[到下周交稿\]\(#xunyan-source "消息时间：2026-12-25 09:00:00"\)/)
     assert.doesNotMatch(chatDraftText(created.body), /09:00/)
@@ -896,4 +947,23 @@ test('merged event paragraphs keep distinct event time visible and all supportin
   assert.equal(chatDraftText(result), body)
   assert.equal(markChatSources(body, [], [], result), result)
   assert.throws(() => markChatSources(body, [{ quote: '活动在 2030-05-01 开放。', refs: [1] }], [['2030-04-10'], ['2030-04-11']], '', true), /有已提炼的信息未写进/)
+})
+
+test('chat drafts keep event content and genuine tables outside the reading ledger', () => {
+  const input = [
+    '# 样例资料库', '按五天一批从寻雁读取，所有批次集中在本篇。', '## 2026-11-01 至 2026-11-05',
+    '来源为微信群「样例群」。事件下的时间和发送者可用于群内回查。', '### 展会开放',
+    '展会在 2030-05-01 开放。主办方的预约细则仍待核。',
+    '| 日期 | 名额 | 渠道 |\n| --- | --- | --- |\n| 5 月 1 日 | 12 | 现场 |',
+    '### 逐日读取核对', '| 日期 | 条数 | 核对依据 |\n| --- | ---: | --- |\n| 11 月 1 日 | 0 | 微信日历空日 |',
+    '覆盖结果指向客户端可见的消息列表。', '## 2026-11-06 至 2026-11-10', '### 预约渠道',
+    '当天可在服务台登记。', '## 读取缺口', '- 某条语音未返回文字。',
+  ].join('\n\n')
+  const output = chatDraftBody(input)
+  assert.doesNotMatch(output, /逐日读取核对|读取缺口|2026-11-0|来源为微信群|可用于群内回查|微信日历空日|按五天一批/)
+  assert.match(output, /^## 展会开放$/m)
+  assert.match(output, /^## 预约渠道$/m)
+  assert.match(output, /2030-05-01 开放。主办方的预约细则仍待核/)
+  assert.match(output, /日期 \| 名额 \| 渠道/)
+  assert.equal(chatDraftBody(output), output)
 })

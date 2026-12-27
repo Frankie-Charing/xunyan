@@ -57,7 +57,7 @@ npm test
 npm start
 ```
 
-若安装时跳过了 Electron 的下载脚本，可运行 `node node_modules/electron/install.js` 补齐运行时。使用 `npm run dist` 生成 Windows x64 安装包，默认输出到 `outputs/v0.3.9`。打包还使用 Windows PowerShell 和系统 .NET Framework 的 C# 编译器。开发验收可用 `XUNYAN_TEST_HOME` 指定独立的测试资料目录。
+若安装时跳过了 Electron 的下载脚本，可运行 `node node_modules/electron/install.js` 补齐运行时。使用 `npm run dist` 生成 Windows x64 安装包，默认输出到 `outputs/v0.3.10`。打包还使用 Windows PowerShell 和系统 .NET Framework 的 C# 编译器。开发验收可用 `XUNYAN_TEST_HOME` 指定独立的测试资料目录。
 
 ## 开源许可
 

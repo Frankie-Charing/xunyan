@@ -9,14 +9,14 @@ import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import type { ChatCandidate, ChatMessage, ChatPlatform, ChatScope } from '../shared/chat.js'
 import { chatKey, chronologicalDays, coverageFor, dayEvidence, mergeChatPage, pageRowKey } from './chat-pages.js'
-import { calendarDay, importTranscript, isEmptyHistoryLabel, unreadWeixinBody, visualChatTranscript, visualStamp, visualWeixinDatePill, visualWeixinDateResult, visualWeixinEmptyDay, visualWeixinHistory, weixinMainHeader, weixinOcrName } from './chat-transcript.js'
+import { calendarDay, importTranscript, isEmptyHistoryLabel, unreadWeixinBody, visualChatTranscript, visualStamp, visualWeixinDatePill, visualWeixinDateResult, visualWeixinEmptyDay, visualWeixinHistory, weixinLocateLink, weixinMainHeader, weixinOcrName } from './chat-transcript.js'
 import { layoutOcr, type OcrLine } from './documents.js'
 import { qqCalendarCell, qqCalendarGrid, qqHistoryTranscript, qqHistoryWindow } from './qq-history.js'
 import { AppError } from './store.js'
 import { publicUrl } from './public-links.js'
 
 type Bounds = { x: number; y: number; width: number; height: number }
-type VoiceBubble = Bounds & { screenX: number; screenY: number; duration: number; outgoing: boolean; result?: string }
+type VoiceBubble = Bounds & { screenX: number; screenY: number; frameX: number; frameY: number; duration: number; outgoing: boolean; highlighted?: boolean; result?: string }
 type CalendarPopup = Bounds & { handle: number; year?: { x: number; y: number }; month?: { x: number; y: number } }
 type Element = { name?: string; role?: string; value?: string; ref_id?: string; children?: Element[]; available_actions?: string[]; bounds?: Bounds; states?: string[] }
 type NativeWindow = { id: string; pid: number; app_name: string; title: string; accessible?: boolean; minimized?: boolean; process_instance?: string;
@@ -591,6 +591,36 @@ export class ChatDesktop {
     }
   }
 
+  private async locateWeixinVoice(win: NativeWindow, source: VoiceBubble, spot: { top: number; bottom: number },
+    width: number, height: number, image: string) {
+    const left = Math.max(Math.ceil(width * .64), source.x + source.width + 8)
+    const top = Math.ceil(spot.top)
+    const w = Math.min(600, width - 14 - left)
+    const h = Math.floor(Math.min(height - 12, spot.bottom - 4, source.y + source.height + 6) - top)
+    if (w >= 20 && h >= 12 && h <= 130) {
+      const { frameX, frameY } = source
+      const lines = await this.clientPointer(win, source.screenX, source.screenY,
+        ['-HoverImage', image, '-CropX', String(frameX + left), '-CropY', String(frameY + top), '-CropWidth', String(w), '-CropHeight', String(h)])
+        .then(() => layoutOcr(image, this.directory, this.signal)).catch(() => {
+          this.signal.throwIfAborted()
+          return []
+        })
+      const link = weixinLocateLink(lines, w * 3, h * 3)
+      if (link) {
+        await this.clickClientPoint(win, frameX + left + (link.x + link.width / 2) / 3,
+          frameY + top + (link.y + link.height / 2) / 3, false, undefined, source)
+        return
+      }
+    }
+    await this.clickVoiceMenu(win, source, /^定位到聊天位置$/)
+  }
+
+  private async readWeixinVoiceResult(image: string, directory: string) {
+    const lines = await layoutOcr(image, directory, this.signal)
+    return lines.sort((a, b) => a.y - b.y || a.x - b.x).map(line => line.text).join('\n')
+      .replace(/(?<=[\p{Script=Han}，。！？、；：]) +(?=[\p{Script=Han}，。！？、；：])/gu, '').trim()
+  }
+
   private async weixinVoice(scope: ChatScope, row: ChatMessage, history: NativeWindow) {
     const dir = await mkdtemp(join(this.directory, 'weixin-locate-'))
     const image = join(dir, 'window.png')
@@ -606,15 +636,15 @@ export class ChatDesktop {
       if (!weixinHistoryTitle(live, scope.chat) && !weixinHistoryHeader(rows, width, height, scope.chat)) {
         throw new AppError('MEDIA', '无法核实语音所在的微信历史窗口。')
       }
-      const source = await this.withVoiceBubbles(live, image, true, false, async bubbles => {
+      const { source, spot } = await this.withVoiceBubbles(live, image, true, false, async bubbles => {
         const parsed = visualWeixinHistory(rows, width, height, scope, new Date(), bodyRows, bubbles)
         const found = parsed.rows.filter(item => item.kind === 'voice' && item.at === row.at && item.duration === row.duration && item.sender === row.sender)
         const spot = found.length === 1 && parsed.voiceSpots.find(item => item.id === found[0].id)
         const matches = spot ? bubbles.filter(bubble => bubble.y === spot.y && bubble.duration === row.duration) : []
-        if (matches.length !== 1) throw new AppError('MEDIA', '未能在当前微信历史窗口核实这条语音。请重新读取对应页面。')
-        return matches[0]
+        if (!spot || matches.length !== 1) throw new AppError('MEDIA', '未能在当前微信历史窗口核实这条语音。请重新读取对应页面。')
+        return { source: matches[0], spot }
       })
-      await this.clickVoiceMenu(live, source, /^定位到聊天位置$/)
+      await this.locateWeixinVoice(live, source, spot, width, height, join(dir, 'locate.png'))
 
       const main = async () => {
         const options = (await this.windows('wechat')).filter(win => weixinMainTitle.test(win.title.trim()) && win.pid === history.pid &&
@@ -627,10 +657,21 @@ export class ChatDesktop {
         }
         return win
       }
+      let selected: { outgoing: boolean; signature?: string; index: number } | undefined
       const target = (bubbles: VoiceBubble[]) => {
-        const same = bubbles.filter(bubble => bubble.duration === row.duration)
-        if (same.length !== 1) throw new AppError('MEDIA', '微信主会话无法唯一核实同一条语音。')
-        return same[0]
+        const ordered = [...bubbles].sort((a, b) => a.y - b.y)
+        const same = ordered.filter(bubble => bubble.duration === row.duration)
+        const signature = JSON.stringify(ordered.map(bubble => [bubble.duration, bubble.outgoing, bubble.x, bubble.width]))
+        if (!selected) {
+          const highlighted = same.filter(bubble => bubble.highlighted)
+          const match = same.length === 1 ? same[0] : highlighted.length === 1 ? highlighted[0] : undefined
+          if (match) {
+            selected = { outgoing: match.outgoing, signature: same.length > 1 ? signature : undefined, index: ordered.indexOf(match) }
+            return match
+          }
+        } else if (selected.signature === signature) return ordered[selected.index]
+        else if (!selected.signature && same.length === 1 && same[0].outgoing === selected.outgoing) return same[0]
+        throw new AppError('MEDIA', '微信主会话无法唯一核实刚定位的语音。')
       }
       const nativeLabels = /^(?:语音转文字|转文字|展开文字|显示文字|收起文字)$/
       const apply = async (labels: RegExp) => {
@@ -639,17 +680,16 @@ export class ChatDesktop {
       }
       let action = await apply(nativeLabels)
       if (action === '收起文字') action = await apply(/^(?:语音转文字|转文字|展开文字|显示文字)$/)
-      for (const interval of [350, 850, 1600]) {
+      for (const interval of [350, 850, 1600, 2500, 4000, 5000]) {
         await delay(interval, undefined, { signal: this.signal })
         const win = await main()
         const text = await this.withVoiceBubbles(win, image, false, true, async bubbles => {
           const result = target(bubbles).result
           if (!result) return
-          const lines = await layoutOcr(result, dir, this.signal)
-          return lines.sort((a, b) => a.y - b.y || a.x - b.x).map(line => line.text).join('\n')
-            .replace(/(?<=[\p{Script=Han}，。！？、；：]) +(?=[\p{Script=Han}，。！？、；：])/gu, '').trim()
+          return this.readWeixinVoiceResult(result, dir)
         })
-        if (text && !/^(?:语音)?转文字(?:中|失败)[…。.]*$/.test(text)) {
+        if (/^(?:语音)?(?:转文字|转写|转换)失败[。.]?$/.test(text ?? '')) throw new AppError('MEDIA', '微信提示这条语音转文字失败。')
+        if (text && !/^(?:正在)?(?:语音)?(?:转文字|转写|转换)(?:中)?[….。]*$/.test(text)) {
           return { text, label: /^(?:展开|显示)/.test(action) ? '微信转写（已保存的结果）' : '微信转写' }
         }
       }
@@ -1755,14 +1795,18 @@ export class ChatDesktop {
     throw new AppError('CLIENT_DATE_UNKNOWN', '选择后没有读到可核实日期的历史条目，日期覆盖未知。')
   }
 
-  private async clickClientPoint(win: NativeWindow, x: number, y: number, right = false, owner?: string) {
+  private clickClientPoint(win: NativeWindow, x: number, y: number, right = false, owner?: string, reveal?: VoiceBubble) {
+    return this.clientPointer(win, x, y, ['-Click', ...(right ? ['-Right'] : []), ...(owner ? ['-OwnerWindow', owner] : []),
+      ...(reveal ? ['-Reveal', '-HoverX', String(reveal.screenX), '-HoverY', String(reveal.screenY)] : [])])
+  }
+
+  private async clientPointer(win: NativeWindow, x: number, y: number, args: string[]) {
     const handle = /^w-(\d+)$/.exec(win.id)?.[1]
     if (!handle) throw new AppError('CLIENT_UI', '客户端窗口句柄无法核实。')
     try {
       this.signal.throwIfAborted()
       await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', fileURLToPath(new URL('../../desktop/chat-wheel.ps1', import.meta.url)),
-        '-WindowHandle', handle, '-ProcessId', String(win.pid), '-X', String(Math.round(x)), '-Y', String(Math.round(y)), '-Click',
-        ...(right ? ['-Right'] : []), ...(owner ? ['-OwnerWindow', owner] : [])],
+        '-WindowHandle', handle, '-ProcessId', String(win.pid), '-X', String(Math.round(x)), '-Y', String(Math.round(y)), ...args],
       { windowsHide: true, timeout: 12_000 })
       this.signal.throwIfAborted()
     } catch {
@@ -1834,8 +1878,11 @@ export class ChatDesktop {
   async supplement(scope: ChatScope, row: ChatMessage,
     record?: (pid: number, play: () => Promise<void>, duration: number) => Promise<string>): Promise<{ text?: string; file?: string; label?: string; thumbnail?: boolean }> {
     const win = this.active
-    if (win && scope.platform === 'wechat' && row.kind === 'voice' && row.duration && this.isWeixinHistory(win, scope.chat)) {
-      try { return await this.weixinVoice(scope, row, win) }
+    if (scope.platform === 'wechat' && row.kind === 'voice' && row.duration) {
+      try {
+        const history = win && this.isWeixinHistory(win, scope.chat) ? win : await this.findWeixinHistory(await this.windows('wechat'), scope.chat)
+        if (history) return await this.weixinVoice(scope, row, history)
+      }
       catch (error) {
         this.signal.throwIfAborted()
         if (error instanceof AppError) throw error

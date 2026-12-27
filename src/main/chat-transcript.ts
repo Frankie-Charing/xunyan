@@ -244,6 +244,12 @@ export function visualChatTranscript(lines: OcrLine[], width: number, height: nu
 
 export type WeixinVoice = { y: number; height: number; duration: number }
 
+export function weixinLocateLink(lines: OcrLine[], width: number, height: number) {
+  const choices = lines.filter(line => /^定位到聊天(?:位置)?$/.test(line.text.replace(/\s/g, '')) &&
+    line.x >= 0 && line.y >= 0 && line.x + line.width <= width && line.y + line.height <= height)
+  if (choices.length === 1) return choices[0]
+}
+
 export function visualWeixinHistory(lines: OcrLine[], width: number, height: number, scope: ChatScope,
   now = new Date(), bodyLines: OcrLine[] = [], voices: WeixinVoice[] = []) {
   const view = lines.map(line => ({ ...line, text: line.text.replace(hanSpaces, '').trim() }))
@@ -254,7 +260,7 @@ export function visualWeixinHistory(lines: OcrLine[], width: number, height: num
   const left = view.filter(line => line.x > width * .095 && line.x < width * .48)
   const rows: ChatMessage[] = []
   const cardSpots: { id: string; x: number; y: number; bottom: number }[] = []
-  const voiceSpots: { id: string; y: number }[] = []
+  const voiceSpots: { id: string; y: number; top: number; bottom: number }[] = []
   let unknownSenders = 0
   let unresolved = 0
   let emojis = 0
@@ -280,7 +286,7 @@ export function visualWeixinHistory(lines: OcrLine[], width: number, height: num
     if (message.kind === 'text' && message.sender !== '发送人待确认' && body.length) {
       cardSpots.push({ id: message.id, x: body[0].x, y: body[0].y, bottom: next })
     }
-    if (voice.length === 1) voiceSpots.push({ id: message.id, y: voice[0].y })
+    if (voice.length === 1) voiceSpots.push({ id: message.id, y: voice[0].y, top: anchor.y + anchor.height, bottom: next })
     rows.push(message)
   }
   const layout = anchors.map(anchor => anchor.y).join(',')

@@ -133,6 +133,20 @@ public static class XunyanWeixinSearch {
         }
         return marks >= 1 && marks <= 2 && value <= 120 ? value : 0;
     }
+
+    public static bool VoiceHighlight(Bitmap image, Rectangle band, bool outgoing) {
+        int left = outgoing ? (int)(image.Width * .47) : (int)(image.Width * .78);
+        int right = outgoing ? Math.Min(band.Left - 15, (int)(image.Width * .70)) : (int)(image.Width * .92);
+        if (right - left < image.Width * .07 || !outgoing && band.Right >= left) return false;
+        int y = band.Top + band.Height / 2;
+        var fill = image.GetPixel(left, y);
+        if (fill.R < 220 || fill.R > 243 || Math.Abs(fill.R - fill.G) > 3 || Math.Abs(fill.R - fill.B) > 3) return false;
+        for (int x = left; x <= right; x += 8) {
+            if (image.GetPixel(x, y).ToArgb() != fill.ToArgb()) return false;
+        }
+        int above = band.Top - band.Height * 2;
+        return above >= 0 && image.GetPixel(left, above).R >= fill.R + 5 && image.GetPixel(right, above).R >= fill.R + 5;
+    }
 }
 '@ -ReferencedAssemblies System.Drawing
 $window = [IntPtr]$WindowHandle
@@ -200,7 +214,7 @@ try {
         $img = [Drawing.Bitmap]::new($SourcePath)
         try {
             $frame = Get-ImageFrame $img
-            $left = if ($History) { [int]($img.Width*.085) } else { [int]($img.Width*.36) }
+            $left = if ($History) { [int]($img.Width*.08) } else { [int]($img.Width*.23) }
             $top = if ($History) { [int]($img.Height*.19) } else { [int]($img.Height*.15) }
             $bottom = if ($History) { $img.Height-12 } else { [int]($img.Height*.79) }
             $gray = [XunyanWeixinSearch]::BubbleBands($img,$left,$top,$bottom,$false)
@@ -209,15 +223,16 @@ try {
             $bubbles = @(foreach ($band in (@($gray) + @($green))) {
                 if (!$band -or $band.Height -gt 82 -or $band.Width -lt $band.Height*1.35 -or $band.Width -gt $img.Width*.53) { continue }
                 $outgoing = $band -in $green
-                if (($History -and $band.X -gt $img.Width*.27) -or (!$History -and !$outgoing -and $band.X -gt $img.Width*.56)) { continue }
+                if (($History -and $band.X -gt $img.Width*.27) -or (!$History -and !$outgoing -and $band.X -gt $img.Width*.62)) { continue }
                 $cap = [int]($band.Height*1.09)
-                $clipX = if ($outgoing) { $band.Right - $cap - [int]($band.Height*.88) } else { $band.X + [int]($band.Height*.75) }
+                $clipX = if ($outgoing) { $band.Right - $cap - [int]($band.Height*.88) } else { $band.X + [int]($band.Height*.82) }
                 $clip = [Drawing.Rectangle]::new([Math]::Max($band.Left,$clipX),$band.Y+2,[Math]::Min($cap,$band.Right-$clipX),$band.Height-4)
                 $duration = [XunyanWeixinSearch]::VoiceSeconds($img,$clip)
                 if (!$duration) { continue }
                 $textPath = $null
                 if (!$History) {
                     $under = @($gray | Where-Object { $_.Top -ge $band.Bottom -and $_.Top -le $band.Bottom+$band.Height*.47 -and
+                        $_.Bottom -lt $bottom-5 -and
                         $(if ($outgoing) { [Math]::Abs($_.Right-$band.Right) -le $band.Height*.30 } else { [Math]::Abs($_.Left-$band.Left) -le $band.Height*.20 }) })
                     if ($under.Count -eq 1) {
                         $textPath = "$OutputPath-$index.png"
@@ -230,6 +245,7 @@ try {
                     }
                 }
                 [pscustomobject]@{x=$band.X;y=$band.Y;width=$band.Width;height=$band.Height;outgoing=$outgoing;
+                    frameX=$frame.Left;frameY=$frame.Top;highlighted=(!$History -and [XunyanWeixinSearch]::VoiceHighlight($img,$band,$outgoing));
                     screenX=$frame.Left+[int]($band.X+$band.Width/2);screenY=$frame.Top+[int]($band.Y+$band.Height/2);
                     duration=$duration;result=$(if ($textPath) { [IO.Path]::GetFileName($textPath) })}
                 if ($index -ge 28) { break }
