@@ -22,10 +22,10 @@ type Element = { name?: string; role?: string; value?: string; ref_id?: string; 
 type NativeWindow = { id: string; pid: number; app_name: string; title: string; accessible?: boolean; minimized?: boolean; process_instance?: string;
   bounds?: Bounds }
 type Snapshot = { tree: Element; complete?: boolean; truncated?: boolean; window?: { id: string } }
-type DateRead = { rows: ChatMessage[]; empty?: boolean; activityDays?: ReadonlySet<string>; total?: number; ends?: boolean }
+type DateRead = { rows: ChatMessage[]; empty?: boolean; systemOnly?: boolean; activityDays?: ReadonlySet<string>; total?: number; ends?: boolean }
 type Scan = { win: NativeWindow; previous: ChatMessage[]; lower: string; upper: string; issues: string[]; visited: Set<string>;
   pending?: ChatMessage[]; verified: boolean; rangeEmpty?: boolean; pages: number; direction?: 'down' | 'up'; switched?: boolean;
-  olderDirection?: 'down' | 'up'; days?: Set<string>; triedDays?: Set<string>; emptyDays?: Set<string>; clientEmptyDays?: Set<string>;
+  olderDirection?: 'down' | 'up'; days?: Set<string>; triedDays?: Set<string>; emptyDays?: Set<string>; clientEmptyDays?: Set<string>; systemOnlyDays?: Set<string>;
   activityDays?: Set<string>; pendingActivity?: ReadonlySet<string>; failedDays?: Set<string>; clientCountDays?: Map<string, number>; clientEndDays?: Set<string>;
   omittedDays?: Set<string>; spans?: { lower: string; upper: string }[]; span?: { lower: string; upper: string }; pageClean?: boolean;
   calendarOnly?: boolean; unstitchedPages?: number; pageChain?: ChatMessage[]; scrollMethod?: 'native' | 'wheel'; returnPages?: Set<string>;
@@ -523,17 +523,17 @@ export class ChatDesktop {
         this.signal.throwIfAborted()
         return []
       }) : []
-      const result = history ? visualWeixinHistory(rows, width, height, scope, new Date(), bodyRows, voices) : visualChatTranscript(rows, width, height, scope)
-      if (image && shareScan && 'cardSpots' in result && Array.isArray(result.cardSpots)) {
-        await this.collectWeixinShares(win, image, result.rows, result.cardSpots, shareScan)
-      }
+      const historyResult = history ? visualWeixinHistory(rows, width, height, scope, new Date(), bodyRows, voices, checkEmptyDate) : undefined
+      const result = historyResult ?? visualChatTranscript(rows, width, height, scope)
+      if (image && shareScan && historyResult) await this.collectWeixinShares(win, image, historyResult.rows, historyResult.cardSpots, shareScan)
       if (!history) this.visualWeixin = { id: win.id, pid: win.pid, chat: scope.chat, selected: selectedVisually }
       this.active = win
       const dateFilter = history && rows.some(line => line.y < height * .22 && line.x > width * .68 &&
         /^日期(?:\d|[一二三四五六])$/.test(normalizedLabel(line.text)))
       const emptyDay = history && !!checkEmptyDate && !result.rows.length && visualWeixinEmptyDay(rows, width, height, checkEmptyDate)
       const dayResult = history && checkEmptyDate ? visualWeixinDateResult(rows, width, height, checkEmptyDate) : undefined
-      return { ...result, height, dateFilter, dayPill: history && visualWeixinDatePill(rows, width, height), emptyDay, dayResult }
+      return { ...result, height, dateFilter, dayPill: history && visualWeixinDatePill(rows, width, height), emptyDay, dayResult,
+        systemDay: historyResult?.systemDay }
     } finally { if (image) await rm(image, { force: true }) }
   }
 
@@ -1329,13 +1329,14 @@ export class ChatDesktop {
           state.triedDays.add(date)
           try {
             const emptyDays = state.emptyDays ??= new Set()
-            const { rows, empty, activityDays, total, ends } = await (scope.platform === 'qq' ? this.qqPickCalendarDay(state.win, scope, date,
+            const { rows, empty, systemOnly, activityDays, total, ends } = await (scope.platform === 'qq' ? this.qqPickCalendarDay(state.win, scope, date,
               emptyDays, state.qqDateScopeVerified !== false) : this.weixinPickCalendarDay(state.win, scope, date, stopAt, emptyDays))
             lastDateError = ''
             if (empty) {
               const reasons = emptyDays.has(date) ? emptyDays : state.clientEmptyDays ??= new Set()
               reasons.add(date)
             }
+            if (systemOnly) (state.systemOnlyDays ??= new Set()).add(date)
             for (const day of activityDays ?? rows.map(row => row.at.slice(0, 10))) (state.activityDays ??= new Set()).add(day)
             if (total !== undefined) (state.clientCountDays ??= new Map()).set(date, total)
             if (ends && rows.length) (state.clientEndDays ??= new Set()).add(date)
@@ -1504,6 +1505,7 @@ export class ChatDesktop {
       stage = '回读已应用的日期和结果'
       const wide = { ...scope, ...allDays }
       let emptySeen = false
+      let systemLayout: string | undefined
       let partial: DateRead | undefined
       for (const wait of [450, 900]) {
         await delay(wait, undefined, { signal: this.signal })
@@ -1527,6 +1529,12 @@ export class ChatDesktop {
         }
         if (result.emptyDay && emptySeen) return { rows: [], empty: true }
         emptySeen = result.emptyDay
+        const systemDay = result.systemDay
+        if (systemDay && systemDay.layout === systemLayout &&
+          (systemDay.complete || await this.confirmWeixinSystemDay(current, wide, date, systemLayout, stopAt))) {
+          return { rows: [], systemOnly: true }
+        }
+        systemLayout = systemDay?.layout
       }
       if (partial) return partial
       throw new AppError('CLIENT_DATE_UNKNOWN', '微信日期操作后未核实筛选回显与当日结果，覆盖仍未知。')
@@ -1576,6 +1584,22 @@ export class ChatDesktop {
     { windowsHide: true, timeout: 8_000, signal: this.signal })
     const tones = JSON.parse(stdout) as string[]
     return Array.isArray(tones) && tones.length === cells.length ? tones : []
+  }
+
+  private async confirmWeixinSystemDay(win: NativeWindow, scope: ChatScope, date: string, layout: string, stopAt: number) {
+    if (!win.bounds) return false
+    for (const direction of ['up', 'down'] as const) {
+      if (Date.now() >= stopAt) return false
+      const live = (await this.windows('wechat')).find(item => item.id === win.id && item.pid === win.pid &&
+        item.process_instance === win.process_instance && this.isWeixinHistory(item, scope.chat))
+      if (!live?.bounds) return false
+      try {
+        await this.wheelHistory(live, live.bounds, direction)
+        await delay(450, undefined, { signal: this.signal })
+        if ((await this.viewport(live, scope, false, date)).systemDay?.layout !== layout) return false
+      } catch { this.signal.throwIfAborted(); return false }
+    }
+    return true
   }
 
   private async collectWeixinDateBounds(win: NativeWindow, scope: ChatScope, date: string, rows: ChatMessage[], layout: string, stopAt: number): Promise<DateRead> {

@@ -194,6 +194,7 @@ export function visualStamp(text: string, now: Date) {
 }
 
 const weixinLabel = (raw: string) => raw.replace(/\s+/g, '')
+const weixinHeadingDistance = (anchor: OcrLine) => Math.max(4, anchor.height * .35)
 
 export function weixinMainHeader(lines: OcrLine[], width: number, height: number, scope: Pick<ChatScope, 'chat' | 'kind'>) {
   const end = Math.min(125, Math.max(102, height * .108))
@@ -250,12 +251,22 @@ export function weixinLocateLink(lines: OcrLine[], width: number, height: number
   if (choices.length === 1) return choices[0]
 }
 
+function weixinJoinNotice(line: OcrLine, width: number) {
+  if (line.x < width * .22 || Math.abs(line.x + line.width / 2 - width / 2) > width * .08) return false
+  const text = weixinLabel(line.text.normalize('NFKC')).replace(/[“”「」]/g, '"')
+  // OCR can drop the leading inviter. The quoted member and the stock ending still have to survive.
+  return /^(?:[^"。！？]{1,24}|(?:"[^"]{1,36}")?邀请)?"[^"。！？]{1,36}"加入了?群聊[。.]?$/.test(text) ||
+    /^"[^"。！？]{1,36}"通过扫描(?:了)?[^。！？]{0,40}二维码加入了?群聊[。.]?$/.test(text)
+}
+
 export function visualWeixinHistory(lines: OcrLine[], width: number, height: number, scope: ChatScope,
-  now = new Date(), bodyLines: OcrLine[] = [], voices: WeixinVoice[] = []) {
+  now = new Date(), bodyLines: OcrLine[] = [], voices: WeixinVoice[] = [], date?: string) {
   const view = lines.map(line => ({ ...line, text: line.text.replace(hanSpaces, '').trim() }))
     .filter(line => line.y > height * .225 && line.y + line.height < height - 14)
     .sort((a, b) => a.y - b.y)
-  const anchors = view.filter(line => line.x > width * .65 && line.x + line.width < width * .98 &&
+  const notices = scope.kind === 'group' ? view.filter(line => weixinJoinNotice(line, width) &&
+    !view.some(other => other !== line && Math.abs(other.y - line.y) < line.height / 2)) : []
+  const anchors = view.filter(line => !notices.includes(line) && line.x > width * .65 && line.x + line.width < width * .98 &&
     /\d\s*[:：﹕∶·・]|(?:今天|昨天|前天|星期|\d\s*[年月日])/.test(line.text))
   const left = view.filter(line => line.x > width * .095 && line.x < width * .48)
   const rows: ChatMessage[] = []
@@ -271,8 +282,9 @@ export function visualWeixinHistory(lines: OcrLine[], width: number, height: num
     const at = messageTime(time, scope)
     if (!at) continue
     activityDays.add(at.slice(0, 10))
-    const heading = left.filter(line => Math.abs(line.y - anchor.y) <= Math.max(4, anchor.height * .35))
-    const next = anchors[index + 1]?.y ?? height
+    const heading = left.filter(line => Math.abs(line.y - anchor.y) <= weixinHeadingDistance(anchor))
+    const next = Math.min(anchors[index + 1]?.y ?? height,
+      notices.find(line => line.y > anchor.y)?.y ?? height)
     const insideBody = (line: OcrLine) => line.y > anchor.y + anchor.height && line.y + line.height < next - 5
     const text = left.filter(insideBody)
     const body = text.length ? text : bodyLines.filter(insideBody).sort((a, b) => a.y - b.y || a.x - b.x)
@@ -290,8 +302,34 @@ export function visualWeixinHistory(lines: OcrLine[], width: number, height: num
     rows.push(message)
   }
   const layout = anchors.map(anchor => anchor.y).join(',')
-  return { rows, cardSpots, voiceSpots, activityDays, layout, coverageSafe: false, resultCountSafe: unresolved === 0 && emojis === 0 &&
-    rows.every(row => !!row.text && !row.issue && row.sender !== '发送人待确认'), issues: [
+  const resultCountSafe = unresolved === 0 && emojis === 0 &&
+    rows.every(row => !!row.text && !row.issue && row.sender !== '发送人待确认')
+  let systemDay: { layout: string; complete: boolean } | undefined
+  if (date && notices.length && resultCountSafe && !activityDays.has(date)) {
+    const result = visualWeixinDateResult(lines, width, height, date)
+    const key = (group: OcrLine[]) => JSON.stringify(group.map(line => [line.y, weixinLabel(line.text)]))
+    if (result?.yearConfirmed && !anchors.length && !voices.length &&
+      lines.filter(line => line.y > (result.top ?? height * .22))
+        .every(line => notices.some(notice => notice.y === line.y && notice.x === line.x)) &&
+      (result.total === undefined || result.total === notices.length)) {
+      systemDay = { layout: key(notices), complete: result.total === notices.length }
+    } else if ((result?.yearConfirmed || visualWeixinDatePill(lines, width, height)) && anchors.length === rows.length) {
+      const next = rows.findIndex(row => row.at.slice(0, 10) > date)
+      const day = Date.parse(date)
+      if (next > 0 && Date.parse(rows[next - 1].at.slice(0, 10)) === day - 86_400_000 &&
+        Date.parse(rows[next].at.slice(0, 10)) === day + 86_400_000 &&
+        rows.every((row, i) => !i || rows[i - 1].at <= row.at)) {
+        const between = notices.filter(line => line.y > anchors[next - 1].y && line.y < anchors[next].y)
+        const nextHeading = anchors[next].y - weixinHeadingDistance(anchors[next])
+        if (between.length && view.filter(line => line.y >= between[0].y && line.y < nextHeading)
+          .every(line => between.includes(line)) && !voices.some(voice => voice.y >= between[0].y && voice.y < anchors[next].y) &&
+          (result?.total === undefined || result.total === between.length)) {
+          systemDay = { layout: key(between), complete: true }
+        }
+      }
+    }
+  }
+  return { rows, cardSpots, voiceSpots, activityDays, layout, coverageSafe: false, resultCountSafe, systemDay, issues: [
     '已读取当前微信记录窗口内能识别时间的消息，请核对未加载记录与媒体。',
     ...(unknownSenders ? [`${unknownSenders} 条消息的发送人待确认。`] : []),
     ...(unresolved ? [`${unresolved} 个时间位置未能确认日期或时间，分隔相邻消息。`] : []),

@@ -135,6 +135,7 @@ export function mergeChatPage(previous: ChatMessage[], next: ChatMessage[], plat
 export type ChatDayEvidence = {
   emptyDays?: ReadonlySet<string>
   clientEmptyDays?: ReadonlySet<string>
+  systemOnlyDays?: ReadonlySet<string>
   clientCountDays?: ReadonlyMap<string, number>
   clientEndDays?: ReadonlySet<string>
   activityDays?: ReadonlySet<string>
@@ -146,8 +147,10 @@ export type ChatDayEvidence = {
 export function dayEvidence(at: string, evidence?: ChatDayEvidence, wholeRange = false, hasRows = false): ChatCoverage['evidence'] {
   const calendar = evidence?.emptyDays?.has(at)
   const client = wholeRange || evidence?.clientEmptyDays?.has(at)
-  if ((calendar || client) && (hasRows || evidence?.activityDays?.has(at))) return 'conflict'
+  const systemOnly = evidence?.systemOnlyDays?.has(at)
+  if ((calendar || client || systemOnly) && (hasRows || evidence?.activityDays?.has(at))) return 'conflict'
   if (evidence?.omittedDays?.has(at)) return undefined
+  if (systemOnly) return 'system-only'
   if (calendar) return 'calendar'
   if (client) return 'client-empty'
   if (evidence?.clientEndDays?.has(at) && (hasRows || evidence.activityDays?.has(at))) return 'client-ends'

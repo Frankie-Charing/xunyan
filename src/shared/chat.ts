@@ -4,7 +4,7 @@ export type MessageKind = 'text' | 'voice' | 'image' | 'file' | 'share'
 export const chatSourceTarget = '#xunyan-source'
 export type ChatCoverage = {
   at: string; state: 'verified' | 'empty' | 'partial' | 'observed' | 'failed' | 'unknown'; count: number
-  evidence?: 'calendar' | 'client-empty' | 'client-count' | 'client-ends' | 'sequence' | 'conflict'
+  evidence?: 'calendar' | 'client-empty' | 'system-only' | 'client-count' | 'client-ends' | 'sequence' | 'conflict'
 }
 export type ChatGap = { id: string; at?: string; messageId?: string; label: string; reason: string }
 export interface ChatProgress {

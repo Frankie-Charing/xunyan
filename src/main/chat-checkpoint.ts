@@ -31,7 +31,7 @@ const picturePath = (directory: string, path: string) => {
 }
 
 const day = z.object({ at: z.string(), state: z.enum(['verified', 'empty', 'partial', 'observed', 'failed', 'unknown']), count: z.number(),
-  evidence: z.enum(['calendar', 'client-empty', 'client-count', 'client-ends', 'sequence', 'conflict']).optional() })
+  evidence: z.enum(['calendar', 'client-empty', 'system-only', 'client-count', 'client-ends', 'sequence', 'conflict']).optional() })
 const state = z.object({
   version: z.literal(1), projectId: z.string().min(1), touched: z.number().int().positive(),
   scope: z.object({ platform: z.enum(['qq', 'wechat']), kind: z.enum(['group', 'private']), chat: z.string(), start: z.string(), end: z.string() }),

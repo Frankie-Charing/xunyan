@@ -363,6 +363,10 @@ test('empty-day decisions preserve observed activity, conflicting evidence and u
   assert.equal(coverageFor(scope, [item('actual', scope.start + 'T09:00:00')], false, evidence)[0].state, 'partial')
   assert.deepEqual(coverageFor(scope, [], false, { clientEmptyDays: new Set([scope.start]) })[0],
     { at: scope.start, count: 0, state: 'empty', evidence: 'client-empty' })
+  const systemOnlyDays = new Set([scope.start])
+  assert.deepEqual(coverageFor(scope, [], false, { systemOnlyDays })[0],
+    { at: scope.start, count: 0, state: 'empty', evidence: 'system-only' })
+  assert.equal(coverageFor(scope, [item('actual', scope.start + 'T09:00:00')], false, { systemOnlyDays })[0].evidence, 'conflict')
   assert.equal(coverageFor(scope, [item('actual')], true)[1].evidence, 'conflict')
   const counted = item('counted')
   const day = counted.at.slice(0, 10)
@@ -404,12 +408,13 @@ test('a date-filtered WeChat history reads missing dates without looping over th
   const requested = []
   desktop.weixinPickCalendarDay = async (_win, _scope, date) => {
     requested.push(date)
-    return { rows: [item(date, date + 'T14:23:00')], empty: false }
+    return date === scope.end ? { rows: [], systemOnly: true } : { rows: [item(date, date + 'T14:23:00')], empty: false }
   }
   const rows = []
   const { state } = await desktop.scan({ ...scope, platform: 'wechat' }, false, undefined, async page => { rows.push(...page); return true })
   assert.deepEqual(requested, ['2026-12-24', '2026-12-25', '2026-12-26'])
-  assert.deepEqual(coverageFor(scope, rows, state.verified, state).map(day => day.state), ['partial', 'partial', 'partial'])
+  assert.deepEqual(coverageFor(scope, rows, state.verified, state).map(day => day.state), ['partial', 'partial', 'empty'])
+  assert.equal(coverageFor(scope, rows, false, state).at(-1).evidence, 'system-only')
 })
 
 test('read mode retains a temporary page until the same project clears it', async () => {

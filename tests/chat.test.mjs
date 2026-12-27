@@ -93,6 +93,36 @@ test('WeChat verifies a date-only tag against the full date heading and recovers
   assert.equal(actual.resultCountSafe, true)
 })
 
+test('WeChat verifies a group join notification against the selected date and preserves other information', () => {
+  const chat = { ...scope, platform: 'wechat', start: '2026-11-23', end: '2026-11-25' }
+  const date = '2026-11-24'
+  const line = (text, x, y, width = 105) => ({ text, x, y, width, height: 18 })
+  const notice = line('邀 請 "样例成员" 加 入 了 群 聊', 294, 514, 245)
+  const read = (lines, voices = [], selected = date, target = chat) =>
+    visualWeixinHistory(lines, 819, 820, target, new Date(2026, 11, 27), [], voices, selected)
+  const heading = line('发送日期：2026 年 11 月 24 日', 55, 75, 240)
+  const count = line('共 1 条聊天记录', 540, 155, 150)
+  assert.equal(read([heading, notice]).systemDay?.complete, false)
+  assert.equal(read([heading, count, notice]).systemDay?.complete, true)
+  assert.deepEqual(read([heading, count, notice]).rows, [])
+  assert.equal(read([heading, { ...count, text: '共 2 条记录' }, notice]).systemDay, undefined)
+  assert.equal(read([heading, notice, line('截图上还有未归类内容', 90, 555)]).systemDay, undefined)
+  assert.equal(read([heading, notice], [{ y: 630, height: 54, duration: 7 }]).systemDay, undefined)
+  assert.equal(read([heading, notice], [], chat.end).systemDay, undefined)
+  assert.equal(read([heading, notice], [], date, { ...chat, kind: 'private' }).systemDay, undefined)
+
+  const post = (day, y, text) => [line('样例发送人', 90, y - 1), line(`11 月 ${day} 日 21:32`, 641, y, 133), line(text, 94, y + 35, 245)]
+  const neighbors = [...post(23, 332, '前一日的文章标题'), notice, ...post(25, 568, '后一日的文章标题')]
+  const positioned = read([line('日期×搜索', 60, 75), ...neighbors])
+  assert.deepEqual(positioned.rows.map(row => row.text), ['前一日的文章标题', '后一日的文章标题'])
+  assert.equal(positioned.systemDay?.complete, true)
+  assert.equal(read(neighbors).systemDay, undefined)
+  assert.equal(read([line('日期×搜索', 60, 75), ...neighbors, line('未归类的一行', 120, 548)]).systemDay, undefined)
+  const regular = read([heading, ...post(24, 410, notice.text), notice])
+  assert.equal(regular.rows[0].text.replace(/\s/g, ''), notice.text.replace(/\s/g, ''))
+  assert.equal(regular.systemDay, undefined)
+})
+
 test('QQ history extracts only date-grouped rows, even with a selected date label in the filter', () => {
   const group = (...children) => ({ role: 'group', children })
   const word = name => ({ role: 'statictext', name })

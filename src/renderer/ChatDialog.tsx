@@ -167,7 +167,8 @@ export function ChatDialog({ projectId, blocked, drafts, beforeSubmit, onClose }
     {automatic.coverage.length > 0 && <ul className="chat-day-coverage" aria-label="逐日读取结果">
       {automatic.coverage.map(day => <li key={day.at}>
         <time dateTime={day.at}>{day.at}</time>
-        <span data-incomplete={day.state !== 'verified' && day.state !== 'empty'}>{coverageLabels[day.state]}
+        <span data-incomplete={day.state !== 'verified' && day.state !== 'empty'}>
+          {day.state === 'empty' && day.evidence === 'system-only' ? '仅群系统通知 · 无可整理信息' : coverageLabels[day.state]}
           {day.count > 0 && ` · ${day.count} 条`}{day.evidence === 'calendar' && ' · 日历灰色'}
           {day.evidence === 'conflict' && ' · 证据冲突'}</span>
         {!tracking && automatic.phase !== 'limited' && automatic.phase !== 'done' && day.state !== 'verified' && day.state !== 'empty' &&

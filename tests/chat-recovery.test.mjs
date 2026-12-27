@@ -69,7 +69,7 @@ test('reopening a paused read only retries unverified dates and retains both pag
     ChatDesktop.prototype.scan = async (_scope, _candidate, cursor, page, _deadline, _links, requested) => {
       assert.equal(cursor, undefined)
       if (++rounds === 1) {
-        const state = { ...evidence(2), emptyDays: new Set([scope.start]) }
+        const state = { ...evidence(2), emptyDays: undefined, systemOnlyDays: new Set([scope.start]) }
         await page([row('first')], state)
         return { state, paused: true }
       }
@@ -86,6 +86,7 @@ test('reopening a paused read only retries unverified dates and retains both pag
     await chats.initialize()
     await chats.wake()
     assert.equal((await settle(chats, 'demo')).phase, 'done')
+    assert.equal(chats.autoStatus('demo').coverage[0].evidence, 'system-only')
     assert.deepEqual(chats.preview('demo').messages.map(item => item.id), ['first', 'second'])
     assert.equal(rounds, 2)
   } finally {
